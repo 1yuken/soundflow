@@ -261,6 +261,9 @@ watch(scTracks, (list) => {
       currentTrackId.value = 0
     return
   }
+  /** Пока app.vue восстанавливает сессию в iframe — не трогаем дек (см. applyHomeTrackSelection). */
+  if (!playback.deckSessionReady)
+    return
   if (prependActiveTrackIfMissing(list))
     return
   /** Сначала сохраняем явный выбор (поиск и т.д.) — стор обновляется в watch(currentTrackId) позже и ещё может указывать на старый трек */
@@ -296,13 +299,24 @@ watch(currentTrackId, (id, prev) => {
   else if (prev !== undefined && prev !== 0) {
     autoplay = scDeck.isPlaying.value
   }
-  void scDeck.loadTrack(t.permalink_url, {
-    autoPlay: autoplay,
-    durationMsHint: t.durationMs,
-  }).catch((e) => {
+  void (async () => {
+    await playback.whenDeckSessionReady()
+    await scDeck.loadTrack(t.permalink_url, {
+      autoPlay: autoplay,
+      durationMsHint: t.durationMs,
+    })
+  })().catch((e) => {
     console.error(e)
   })
 })
+
+watch(
+  () => playback.deckSessionReady,
+  (ready) => {
+    if (ready && scTracks.value.length)
+      reconcileHomeTrackSelection()
+  },
+)
 
 function sliceSc(list: SoundcloudQueueTrack[], start: number, len: number) {
   if (!list.length)
@@ -455,9 +469,12 @@ async function loadHomeCatalog() {
   scLoading.value = true
   try {
     const queries = pickBalancedHomeQueries(9)
-    const batches = await Promise.all(
-      queries.map(q => fetchSoundcloudTracks(q, 12)),
-    )
+    const batches = await Promise.race([
+      Promise.all(queries.map(q => fetchSoundcloudTracks(q, 12))),
+      new Promise<SoundcloudQueueTrack[][]>((_, reject) => {
+        setTimeout(() => reject(new Error('Таймаут загрузки каталога главной')), 25_000)
+      }),
+    ])
     const byId = new Map<number, SoundcloudQueueTrack>()
     for (const batch of batches) {
       for (const t of batch)
@@ -467,15 +484,9 @@ async function loadHomeCatalog() {
     if (at.id && at.permalink_url && !byId.has(at.id))
       byId.set(at.id, at)
     scTracks.value = shuffledCopy([...byId.values()])
-    const prefer = playback.activeTrack.id
-    if (prefer && scTracks.value.some(t => t.id === prefer))
-      currentTrackId.value = prefer
-    else
-      currentTrackId.value = scTracks.value[0]?.id ?? 0
   }
   catch (e) {
     scTracks.value = []
-    currentTrackId.value = 0
     console.error(e)
   }
   finally {
@@ -483,9 +494,45 @@ async function loadHomeCatalog() {
   }
 }
 
+function reconcileHomeTrackSelection() {
+  if (!scTracks.value.length) {
+    currentTrackId.value = 0
+    return
+  }
+  prependActiveTrackIfMissing(scTracks.value)
+  const prefer = playback.activeTrack.id
+  if (prefer && scTracks.value.some(t => t.id === prefer))
+    currentTrackId.value = prefer
+  else if (playback.activeTrack.id && playback.activeTrack.permalink_url)
+    currentTrackId.value = playback.activeTrack.id
+  else if (!currentTrackId.value || !resolveTrack(currentTrackId.value))
+    currentTrackId.value = scTracks.value[0]?.id ?? 0
+}
+
+/** После восстановления SoundCloud-дека — не грузим трек в iframe до готовности. */
+async function applyHomeTrackSelection() {
+  await playback.whenDeckSessionReady()
+  reconcileHomeTrackSelection()
+}
+
+function isFullPageReload() {
+  if (!import.meta.client)
+    return false
+  const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+  return nav?.type === 'reload'
+}
+
 onMounted(async () => {
   playbackFlow.setOnSoundcloudTrackEnded(handleSoundcloudNaturalEnd)
-  await playback.whenDeckSessionReady()
+
+  if (isFullPageReload()) {
+    scTracks.value = []
+    homeArtists.value = []
+    homePlaylists.value = []
+    scLoading.value = true
+    currentTrackId.value = 0
+  }
+
   const promises: Promise<unknown>[] = []
   if (!homeArtists.value.length)
     promises.push(loadHomeArtists())
@@ -493,19 +540,14 @@ onMounted(async () => {
     promises.push(loadHomePlaylists())
   if (scTracks.value.length) {
     if (homeCatalogMissingArtistIds(scTracks.value))
-      promises.push(loadHomeCatalog())
+      promises.push(loadHomeCatalog().then(() => applyHomeTrackSelection()))
     else {
       scLoading.value = false
-      prependActiveTrackIfMissing(scTracks.value)
-      const prefer = playback.activeTrack.id
-      if (prefer && scTracks.value.some(t => t.id === prefer))
-        currentTrackId.value = prefer
-      else if (playback.activeTrack.id && playback.activeTrack.permalink_url)
-        currentTrackId.value = playback.activeTrack.id
+      promises.push(applyHomeTrackSelection())
     }
   }
   else {
-    promises.push(loadHomeCatalog())
+    promises.push(loadHomeCatalog().then(() => applyHomeTrackSelection()))
   }
   if (promises.length)
     await Promise.all(promises)

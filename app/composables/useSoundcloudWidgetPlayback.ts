@@ -7,13 +7,21 @@ function loadWidgetApi(): Promise<void> {
     return Promise.resolve()
   if (apiPromise)
     return apiPromise
-  apiPromise = new Promise((resolve, reject) => {
-    const s = document.createElement('script')
-    s.src = 'https://w.soundcloud.com/player/api.js'
-    s.async = true
-    s.onload = () => resolve()
-    s.onerror = () => reject(new Error('Не загрузился player/api.js SoundCloud'))
-    document.body.appendChild(s)
+  apiPromise = Promise.race([
+    new Promise<void>((resolve, reject) => {
+      const s = document.createElement('script')
+      s.src = 'https://w.soundcloud.com/player/api.js'
+      s.async = true
+      s.onload = () => resolve()
+      s.onerror = () => reject(new Error('Не загрузился player/api.js SoundCloud'))
+      document.body.appendChild(s)
+    }),
+    new Promise<void>((_, reject) => {
+      setTimeout(() => reject(new Error('Таймаут загрузки player/api.js SoundCloud')), 12_000)
+    }),
+  ]).catch((err) => {
+    apiPromise = null
+    throw err
   })
   return apiPromise
 }
@@ -258,6 +266,11 @@ export function useSoundcloudWidgetPlayback(iframeRef: Ref<HTMLIFrameElement | n
       ready.value = true
       syncDurationFromWidget()
       applyWidgetVolume()
+    })
+    /** После Cmd+R Safari iframe уже мог отдать READY до bind — иначе waitDeckReady ждёт вечно. */
+    api.getDuration((dur: number) => {
+      if (typeof dur === 'number' && dur > 0)
+        ready.value = true
     })
     api.bind(Ev.PLAY, () => {
       if (Date.now() < suppressPlayUntil) {

@@ -122,20 +122,23 @@ watch(
   schedulePersistPlayback,
 )
 
-function waitDeckReady() {
+function waitDeckReady(timeoutMs = 12_000) {
   if (soundcloudDeck.ready.value)
     return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    const stop = watch(
-      () => soundcloudDeck.ready.value,
-      (ok) => {
-        if (ok) {
-          stop()
-          resolve()
-        }
-      },
-    )
-  })
+  return Promise.race([
+    new Promise<void>((resolve) => {
+      const stop = watch(
+        () => soundcloudDeck.ready.value,
+        (ok) => {
+          if (ok) {
+            stop()
+            resolve()
+          }
+        },
+      )
+    }),
+    new Promise<void>(resolve => setTimeout(resolve, timeoutMs)),
+  ])
 }
 
 onMounted(async () => {
@@ -148,18 +151,25 @@ onMounted(async () => {
     bgTransitionReady.value = true
   }, 600)
 
-  try {
+  const restoreSession = async () => {
     const s = readPlaybackSession()
-    if (s?.track?.permalink_url) {
-      await soundcloudDeck.ensureWidget()
-      await waitDeckReady()
-      await soundcloudDeck.loadTrack(s.track.permalink_url, {
-        autoPlay: false,
-        durationMsHint: s.track.durationMs,
-        resumePositionMs: s.positionMs,
-        suppressSpuriousPlayMs: 650,
-      })
-    }
+    if (!s?.track?.permalink_url)
+      return
+    await soundcloudDeck.ensureWidget()
+    await waitDeckReady(8_000)
+    await soundcloudDeck.loadTrack(s.track.permalink_url, {
+      autoPlay: false,
+      durationMsHint: s.track.durationMs,
+      resumePositionMs: s.positionMs,
+      suppressSpuriousPlayMs: 650,
+    })
+  }
+
+  try {
+    await Promise.race([
+      restoreSession(),
+      new Promise<void>(resolve => setTimeout(resolve, 10_000)),
+    ])
   }
   catch (e) {
     console.error(e)

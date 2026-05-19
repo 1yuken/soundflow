@@ -31,17 +31,26 @@ export const usePlaybackStore = defineStore('playback', () => {
     deckSessionReady.value = true
   }
 
-  function whenDeckSessionReady() {
+  function whenDeckSessionReady(timeoutMs = 10_000) {
     if (deckSessionReady.value)
       return Promise.resolve()
-    return new Promise<void>((resolve) => {
-      const stop = watch(deckSessionReady, (ok) => {
-        if (ok) {
-          stop()
+    return Promise.race([
+      new Promise<void>((resolve) => {
+        const stop = watch(deckSessionReady, (ok) => {
+          if (ok) {
+            stop()
+            resolve()
+          }
+        })
+      }),
+      new Promise<void>((resolve) => {
+        setTimeout(() => {
+          if (!deckSessionReady.value)
+            deckSessionReady.value = true
           resolve()
-        }
-      })
-    })
+        }, timeoutMs)
+      }),
+    ])
   }
 
   function setActiveTrack(t: SoundcloudQueueTrack | null) {
